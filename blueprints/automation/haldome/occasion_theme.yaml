@@ -1,0 +1,135 @@
+blueprint:
+  name: "Haldome · Theme by occasion"
+  description: >
+    Changes the Home Assistant theme for **every device** according to a calendar
+    (Christmas, Halloween, birthdays, local holidays…). When nothing is on the
+    calendar, it falls back to the theme of the current **season**.
+
+
+    **How to tag an event:** put this in the event *description*:
+    `theme: Haldome Christmas · priority: 1`.
+    If two events overlap, the highest priority wins.
+
+
+    **Tip:** each user must have *Profile → Theme → "Use default theme"*
+    (otherwise their own choice overrides the server).
+
+
+    Made by Haldome · https://github.com/haldome
+  domain: automation
+  source_url: https://github.com/haldome/ha-temas-ocasion/blob/main/blueprints/automation/haldome/occasion_theme.yaml
+  input:
+    calendar:
+      name: Occasions calendar
+      description: A calendar (e.g. a Local Calendar) with your special days.
+      selector:
+        entity:
+          filter:
+            - domain: calendar
+    spring_theme:
+      name: Spring theme
+      default: Haldome Spring
+      selector:
+        text:
+    summer_theme:
+      name: Summer theme
+      default: Haldome Summer
+      selector:
+        text:
+    autumn_theme:
+      name: Autumn theme
+      default: Haldome Autumn
+      selector:
+        text:
+    winter_theme:
+      name: Winter theme
+      default: Haldome Winter
+      selector:
+        text:
+    southern_hemisphere:
+      name: Southern hemisphere
+      description: Swap the seasons (for Australia, Argentina, Chile…).
+      default: false
+      selector:
+        boolean:
+    occasion_helper:
+      name: (Optional) Text helper to store the active theme
+      description: Useful if your own cards want to react to the occasion.
+      default: []
+      selector:
+        entity:
+          filter:
+            - domain: input_text
+
+mode: single
+
+variables:
+  cal: !input calendar
+  helper: !input occasion_helper
+  south: !input southern_hemisphere
+  seasons:
+    spring: !input spring_theme
+    summer: !input summer_theme
+    autumn: !input autumn_theme
+    winter: !input winter_theme
+
+triggers:
+  - trigger: time
+    at: "00:01:00"
+  - trigger: homeassistant
+    event: start
+  - trigger: calendar
+    event: start
+    entity_id: !input calendar
+  - trigger: calendar
+    event: end
+    entity_id: !input calendar
+  # NOTE: do not use the «themes_updated» event here: set_theme fires it → endless loop.
+  - trigger: event
+    event_type: call_service
+    event_data:
+      domain: frontend
+      service: reload_themes
+
+actions:
+  - delay: "00:00:05"
+  - action: calendar.get_events
+    target:
+      entity_id: !input calendar
+    data:
+      start_date_time: "{{ today_at('00:00:01') }}"
+      end_date_time: "{{ today_at('23:59:00') }}"
+    response_variable: ev
+  - variables:
+      theme: >-
+        {% set ns = namespace(t='', p=0) %}
+        {% for e in ev[cal].events %}
+          {% set d = e.description | default('', true) %}
+          {% set t = d | regex_findall('theme: *([^·\n]+)') %}
+          {% set p = d | regex_findall('priority:? *([0-9]+)') %}
+          {% set p = (p[0] | int(1)) if p else 1 %}
+          {% if t and p > ns.p %}{% set ns.t = t[0] | trim %}{% set ns.p = p %}{% endif %}
+        {% endfor %}
+        {% if ns.t %}{{ ns.t }}{% else %}
+          {% set md = now().month * 100 + now().day %}
+          {% set s = 'spring' if 320 <= md <= 620 else 'summer' if 621 <= md <= 922 else 'autumn' if 923 <= md <= 1220 else 'winter' %}
+          {% if south %}{% set s = {'spring':'autumn','summer':'winter','autumn':'spring','winter':'summer'}[s] %}{% endif %}
+          {{ seasons[s] }}
+        {% endif %}
+  - if:
+      - condition: template
+        value_template: "{{ helper | length > 0 }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: !input occasion_helper
+        data:
+          value: "{{ theme[:255] }}"
+  - action: frontend.set_theme
+    data:
+      name: "{{ theme }}"
+      mode: dark
+  - action: frontend.set_theme
+    data:
+      name: "{{ theme }}"
+      mode: light
